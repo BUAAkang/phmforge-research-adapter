@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,15 +44,20 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=1200,
     if not os.environ.get('DEEPSEEK_API_KEY'):
         raise ValueError('Set DEEPSEEK_API_KEY in the environment of the outer process')
     if not cli.is_file() or not os.access(cli, os.X_OK):
-        raise FileNotFoundError('Supply the native executable of a compatible Codex CLI')
+        raise FileNotFoundError('Supply the native executable of a compatible agent CLI (Codex CLI or opencode)')
     if min(epochs, timeout, max_requests, max_input_tokens, max_output_tokens, max_output_per_request) < 1:
         raise ValueError('All training, time, and model budgets must be positive')
     bwrap = shutil.which('bwrap')
     if not bwrap:
         raise FileNotFoundError('bubblewrap is required for isolated agent execution')
     version = subprocess.run([str(cli), '--version'], capture_output=True, text=True, timeout=15, check=True).stdout.strip()
-    if not version.startswith('codex-cli '):
-        raise ValueError('Expected a native Codex CLI executable')
+    if version.startswith('codex-cli '):
+        flavor = 'codex'
+    elif re.fullmatch(r'\d+(\.\d+){2}([-.+][0-9A-Za-z.-]+)?', version):
+        flavor = 'opencode'
+        version = 'opencode '+version
+    else:
+        raise ValueError('Expected a native Codex CLI or opencode executable')
     run.mkdir(parents=True)
     ws = run/'workspace'
     socket_path = run/'model.sock'
@@ -61,7 +67,7 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=1200,
         (run/name).mkdir()
     meta_protocol = {'task_id':meta['task_id'], 'dataset':meta['dataset'],
         'model_requested':'deepseek-flash', 'provider_base_url':base_url.rstrip('/'),
-        'cli_version':version, 'cli_sha256':file_sha256(cli), 'timeout_seconds':timeout,
+        'cli_flavor':flavor, 'cli_version':version, 'cli_sha256':file_sha256(cli), 'timeout_seconds':timeout,
         'max_requests':max_requests, 'max_total_input_tokens_admission_threshold':max_input_tokens,
         'max_total_output_tokens':max_output_tokens, 'max_output_per_request':max_output_per_request,
         'network':'isolated namespace with task-scoped Responses relay',
@@ -155,7 +161,32 @@ env = {{ PYTHONPATH = {json.dumps(py_path)}, PYTHONDONTWRITEBYTECODE = "1", OMP_
 startup_timeout_sec = 60
 tool_timeout_sec = 180
 '''
-    (run/'client-home/config.toml').write_text(config)
+    if flavor == 'opencode':
+        (run/'client-home'/'.config'/'opencode').mkdir(parents=True, exist_ok=True)
+        for sub in ['.local/share', '.local/state', '.cache']:
+            (run/'client-home'/sub).mkdir(parents=True, exist_ok=True)
+        opencode_config = {
+            '$schema':'https://opencode.ai/config.json',
+            'autoupdate':False,
+            'model':'relay/deepseek-flash',
+            'permission':{'edit':'allow', 'bash':'allow', 'webfetch':'deny'},
+            'provider':{'relay':{
+                'npm':'@ai-sdk/openai',
+                'options':{'baseURL':'http://127.0.0.1:47777/v1', 'apiKey':'task-scoped-relay'},
+                'models':{'deepseek-flash':{'name':'DeepSeek Flash (task-scoped relay)'}}}},
+            'mcp':{'phmforge':{
+                'command':inner_python,
+                'args':['-B', package_mount+'/verified_benchmark_worker.py', '--family', 'forge',
+                        '--data', '/data', '--output', '/app/artifacts', '--transport', 'mcp'],
+                'environment':{'PYTHONPATH':py_path, 'PYTHONDONTWRITEBYTECODE':'1',
+                    'OMP_NUM_THREADS':'2', 'OPENBLAS_NUM_THREADS':'1',
+                    'TMPDIR':'/app/.runtime/tmp', 'TMP':'/app/.runtime/tmp', 'TEMP':'/app/.runtime/tmp',
+                    'MPLCONFIGDIR':'/app/.runtime/mpl', 'XDG_CACHE_HOME':'/app/.runtime/xdg'},
+                'enabled':True}}}
+        (run/'client-home'/'.config'/'opencode'/'opencode.jsonc').write_text(
+            json.dumps(opencode_config, ensure_ascii=False, indent=2)+'\n')
+    else:
+        (run/'client-home/config.toml').write_text(config)
     args = [bwrap, '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net',
             '--die-with-parent', '--new-session', '--clearenv']
     mounted = set()
@@ -170,8 +201,9 @@ tool_timeout_sec = 180
     for path in [Path(p) for p in ['/usr','/bin','/sbin','/lib','/lib64','/etc'] if Path(p).exists()]: bind(path)
     if not _context:
         for path in [Path(sys.prefix),Path(sys.base_prefix),*extra]: bind(path)
-    args += ['--dir','/opt', '--dir','/home', '--dir','/home/agent',
-        '--ro-bind',str(cli),'/opt/codex', '--ro-bind',str(tools),package_mount,
+    cli_target = '/opt/opencode' if flavor == 'opencode' else '/opt/codex'
+    args += ['--dir','/opt', '--dir','/home'] + ([] if flavor == 'opencode' else ['--dir','/home/agent'])
+    args += ['--ro-bind',str(cli),cli_target, '--ro-bind',str(tools),package_mount,
         '--ro-bind',str(socket_path),'/model_gateway.sock',
         '--bind',str(ws),'/app']
     if _context:
@@ -179,16 +211,23 @@ tool_timeout_sec = 180
             args += ['--ro-bind',str(source),target]
     else:
         args += ['--ro-bind',str(ws/'data'),'/app/data', '--ro-bind',str(ws/'data'),'/data']
-    args += ['--bind',str(run/'client-home'),'/home/agent/.codex',
+    args += ['--bind',str(run/'client-home'),
+        '/home/agent' if flavor == 'opencode' else '/home/agent/.codex',
         '--proc','/proc', '--dev','/dev', '--chdir','/app', '--remount-ro','/']
     env = {'HOME':'/home/agent', 'PATH':str(Path(inner_python).parent)+':/usr/bin:/bin', 'PYTHONPATH':py_path,
         'PYTHONDONTWRITEBYTECODE':'1', 'TMPDIR':'/app/.runtime/tmp', 'TMP':'/app/.runtime/tmp',
         'TEMP':'/app/.runtime/tmp', 'MPLCONFIGDIR':'/app/.runtime/mpl', 'XDG_CACHE_HOME':'/app/.runtime/xdg',
         'OMP_NUM_THREADS':'2', 'OPENBLAS_NUM_THREADS':'1', 'MKL_NUM_THREADS':'2'}
+    if flavor == 'opencode':
+        env.update({'XDG_CONFIG_HOME':'/home/agent/.config', 'XDG_DATA_HOME':'/home/agent/.local/share',
+                    'XDG_CACHE_HOME':'/home/agent/.cache', 'XDG_STATE_HOME':'/home/agent/.local/state'})
     for k,v in env.items(): args += ['--setenv',k,v]
+    agent_command = (['/opt/opencode','run','--auto','--pure','--format','json',
+                      '-m','relay/deepseek-flash', prompt] if flavor == 'opencode' else
+                     ['/opt/codex','exec','--disable','apps','--ephemeral','--skip-git-repo-check','--json',
+                      '-m','deepseek-flash','-C','/app','-o','/app/last_message.txt','-'])
     args += [inner_python,'-B',package_mount+'/phmforge_bench/gateway.py','relay','--socket','/model_gateway.sock','--port','47777','--',
-             '/opt/codex','exec','--disable','apps','--ephemeral','--skip-git-repo-check','--json',
-             '-m','deepseek-flash','-C','/app','-o','/app/last_message.txt','-']
+             *agent_command]
     write_json(run/'ISOLATION.json', {'arguments':args, 'agent_environment':env, 'credential_in_agent':False})
     gateway_env = {k:v for k,v in os.environ.items() if k in ['PATH','DEEPSEEK_API_KEY','TMPDIR','TMP','TEMP','MPLCONFIGDIR','XDG_CACHE_HOME']}
     gateway_process = None
@@ -203,7 +242,10 @@ tool_timeout_sec = 180
                 if time.monotonic()>=deadline: raise TimeoutError('Model gateway readiness timed out')
                 time.sleep(.1)
             with (run/'logs/agent_events.jsonl').open('w') as out, (run/'logs/agent_stderr.log').open('w') as err:
-                result = subprocess.run(args, input=prompt, text=True, stdout=out, stderr=err, timeout=timeout, check=False)
+                if flavor == 'opencode':
+                    result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout, check=False)
+                else:
+                    result = subprocess.run(args, input=prompt, text=True, stdout=out, stderr=err, timeout=timeout, check=False)
             if result.returncode:
                 raise RuntimeError(f'Coding agent exited with status {result.returncode}; inspect agent logs')
             state = json.loads((run/'model_gateway/agent/status.json').read_text())
