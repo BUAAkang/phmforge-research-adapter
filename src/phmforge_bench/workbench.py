@@ -121,9 +121,11 @@ def score_predictions(env, case, predictions):
                 full_original_scenario_score=False, scoring='fresh external calculation')
 
 
-def run(store, case_id, out, cli, base_url, timeout=1200, max_requests=40,
+def run(store, case_id, out, cli, base_url, timeout=None, max_requests=40,
         max_input_tokens=4000000, max_output_tokens=65536, max_output_per_request=8192, smoke=False):
     """Run the same coding-agent harness against an archived task's public inputs."""
+    from . import config
+    if timeout is None: timeout = config.TIMEOUT
     from .agent import run_agent
     env = Environment(store)
     out = Path(out).resolve()

@@ -21,6 +21,11 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    from . import config as run_config  # package import
+except ImportError:  # executed as a standalone script (serve/relay)
+    import config as run_config
+
 
 def save(path, value):
     path = Path(path)
@@ -74,6 +79,7 @@ def gateway(run):
         folder.mkdir(parents=True, exist_ok=True)
         state = dict(job=route['job'], requests=0, input_tokens=0, output_tokens=0, inflight=False,
                      inflight_count=0, reserved_output_tokens=0, peak_inflight=0,
+                     response_wait_seconds=0.0, pending_wait_starts=[],
                      active=True, returned_model_ids=[], credential_in_agent=False)
         lock = threading.Lock()
         def make_handler(state, lock, folder):
@@ -142,6 +148,11 @@ def gateway(run):
                     safe = json.dumps(payload, ensure_ascii=False).encode()
                     (folder/f'{serial:03d}_request.json').write_bytes(safe)
                     started = time.monotonic()
+                    with lock:
+                        # The outer budget monitor skips this interval: the
+                        # request is now waiting for the provider's first byte.
+                        state['pending_wait_starts'].append(started)
+                        save(folder/'status.json',state)
                     receipt = dict(job=state['job'],sequence=serial,model_requested='deepseek-flash',
                                    request_sha256=hashlib.sha256(safe).hexdigest(),
                                    client_max_output_tokens=client_output_limit,
@@ -154,8 +165,16 @@ def gateway(run):
                         'Accept':'text/event-stream' if payload.get('stream') else 'application/json'})
                     headers_started = False
                     try:
-                        with opener.open(request,timeout=600) as response:
+                        with opener.open(request,timeout=run_config.GATEWAY_UPSTREAM_TIMEOUT) as response:
                             receipt['upstream_status']=response.status
+                            with lock:
+                                # First response byte arrived: the budget clock
+                                # resumes; book the wait as excluded time.
+                                if started in state['pending_wait_starts']:
+                                    state['pending_wait_starts'].remove(started)
+                                    receipt['response_wait_seconds']=time.monotonic()-started
+                                    state['response_wait_seconds'] += receipt['response_wait_seconds']
+                                    save(folder/'status.json',state)
                             buffered=config.get('buffer_verified_responses',False)
                             def send_headers():
                                 self.send_response(response.status)
@@ -227,6 +246,14 @@ def gateway(run):
                             except (BrokenPipeError,ConnectionResetError): pass
                     finally:
                         receipt['elapsed_seconds']=time.monotonic()-started
+                        with lock:
+                            if started in state['pending_wait_starts']:
+                                # The provider never sent a byte: the client sat
+                                # waiting the whole time, so book it as excluded.
+                                state['pending_wait_starts'].remove(started)
+                                receipt['response_wait_seconds']=receipt['elapsed_seconds']
+                                state['response_wait_seconds'] += receipt['elapsed_seconds']
+                            save(folder/'status.json',state)
                         save(folder/f'{serial:03d}_receipt.json',receipt)
                         with completed:
                             state['inflight_count'] -= 1
@@ -272,7 +299,7 @@ def relay(args):
             with upstream:
                 sockets=[self.request,upstream]
                 while True:
-                    ready,_,_=select.select(sockets,[],[],650)
+                    ready,_,_=select.select(sockets,[],[],run_config.RELAY_IDLE_TIMEOUT)
                     if not ready: return
                     for source in ready:
                         data=source.recv(65536)

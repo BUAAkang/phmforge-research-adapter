@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from . import config
 from .data import prepare_cmapss, prepare_mfpt, resource_json, write_json
 from .runner import evaluate, train_reference, workspace
 
@@ -46,11 +47,12 @@ def main():
     agent.add_argument("--cli", type=Path, required=True, help="Path to a native Codex CLI executable")
     agent.add_argument("--model-base-url", default="https://api.deepseek.com/", help="HTTPS Responses-compatible provider endpoint")
     agent.add_argument("--epochs", type=int, default=1, help="Epochs for the initial reference submission")
-    agent.add_argument("--timeout", type=int, default=1200)
-    agent.add_argument("--max-requests", type=int, default=40)
-    agent.add_argument("--max-input-tokens", type=int, default=4000000)
-    agent.add_argument("--max-output-tokens", type=int, default=65536)
-    agent.add_argument("--max-output-per-request", type=int, default=8192)
+    agent.add_argument("--timeout", type=int, default=config.TIMEOUT,
+                       help="Session budget in seconds (model first-byte waits excluded per config)")
+    agent.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+    agent.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+    agent.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+    agent.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
     agent.add_argument("--smoke", action="store_true", help="Check plumbing with the fitted starter; not a scientific Agent comparison")
     serve = sub.add_parser("serve", help="Run the PHMForge-compatible MCP/JSONL server")
     serve.add_argument("--data-root", type=Path, required=True)
@@ -133,11 +135,11 @@ def main():
             if name == "agent":
                 item.add_argument("--cli", required=True, type=Path)
                 item.add_argument("--model-base-url", required=True)
-                item.add_argument("--timeout", type=int, default=1200)
-                item.add_argument("--max-requests", type=int, default=40)
-                item.add_argument("--max-input-tokens", type=int, default=4000000)
-                item.add_argument("--max-output-tokens", type=int, default=65536)
-                item.add_argument("--max-output-per-request", type=int, default=8192)
+                item.add_argument("--timeout", type=int, default=config.TIMEOUT)
+                item.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+                item.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+                item.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+                item.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
                 item.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     if args.command == "environment":

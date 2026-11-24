@@ -11,13 +11,32 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+from . import config as run_config
 from .data import file_sha256, write_json
 from .runner import _ready, evaluate, train_reference, workspace
 
 
-def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=1200,
-              max_requests=40, max_input_tokens=4000000, max_output_tokens=65536,
-              max_output_per_request=8192, smoke=False, _context=None, scenario_task_id=None,
+def _credited_wait_seconds(run):
+    """Model wait time (request -> first response byte) the budget clock skips.
+
+    Reads the task gateway's accounting: completed waits plus every in-flight
+    request still awaiting its first byte. Returns None on a transient read or
+    parse failure so the caller can keep the last good sample.
+    """
+    try:
+        state = json.loads((run/'model_gateway/agent/status.json').read_text())
+    except (OSError, ValueError):
+        return None
+    now = time.monotonic()
+    pending = sum(max(0.0, now-t) for t in state.get('pending_wait_starts', []))
+    return float(state.get('response_wait_seconds', 0.0)) + pending
+
+
+def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=run_config.TIMEOUT,
+              max_requests=run_config.MAX_REQUESTS, max_input_tokens=run_config.MAX_INPUT_TOKENS,
+              max_output_tokens=run_config.MAX_OUTPUT_TOKENS,
+              max_output_per_request=run_config.MAX_OUTPUT_PER_REQUEST, smoke=False, _context=None,
+              ignore_response_delay=run_config.ALLOW_RESPONSE_DELAY_IGNORED, scenario_task_id=None,
               research_alternative=False):
     """Develop a submission without mounting holdout data; then cold-score it.
 
@@ -68,6 +87,9 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=1200,
     meta_protocol = {'task_id':meta['task_id'], 'dataset':meta['dataset'],
         'model_requested':'deepseek-flash', 'provider_base_url':base_url.rstrip('/'),
         'cli_flavor':flavor, 'cli_version':version, 'cli_sha256':file_sha256(cli), 'timeout_seconds':timeout,
+        'response_delay_ignored':bool(ignore_response_delay),
+        'timeout_clock':('wall-clock minus model request first-byte wait' if ignore_response_delay else 'wall-clock'),
+        'gateway_upstream_read_timeout':run_config.GATEWAY_UPSTREAM_TIMEOUT,
         'max_requests':max_requests, 'max_total_input_tokens_admission_threshold':max_input_tokens,
         'max_total_output_tokens':max_output_tokens, 'max_output_per_request':max_output_per_request,
         'network':'isolated namespace with task-scoped Responses relay',
@@ -110,6 +132,7 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=1200,
     write_json(run/'MODEL_GATEWAY_CONFIG.json', {'routes':[{'job':'agent','socket':str(socket_path)}],
         'base_url':base_url.rstrip('/'), 'max_requests':max_requests, 'max_input_tokens':max_input_tokens,
         'max_output_tokens':max_output_tokens, 'max_output_per_request':max_output_per_request,
+        'upstream_read_timeout':run_config.GATEWAY_UPSTREAM_TIMEOUT,
         'model':'deepseek-flash', 'credential_source':'outer environment, never agent namespace',
         'input_budget_limit':'stop admitting new requests after completed usage crosses threshold'})
     tools = Path(__file__).resolve().parents[1]
@@ -138,9 +161,9 @@ base_url = "http://127.0.0.1:47777/v1"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
-request_max_retries = 0
-stream_max_retries = 0
-stream_idle_timeout_ms = 620000
+request_max_retries = {run_config.CODEX_REQUEST_MAX_RETRIES}
+stream_max_retries = {run_config.CODEX_STREAM_MAX_RETRIES}
+stream_idle_timeout_ms = {run_config.CODEX_STREAM_IDLE_TIMEOUT_MS}
 [features]
 apps = false
 multi_agent = false
@@ -159,7 +182,7 @@ args = ["-B", "/tools/verified_benchmark_worker.py", "--family", "forge", "--dat
 required = true
 env = {{ PYTHONPATH = {json.dumps(py_path)}, PYTHONDONTWRITEBYTECODE = "1", OMP_NUM_THREADS = "2", OPENBLAS_NUM_THREADS = "1", TMPDIR = "/app/.runtime/tmp", TMP = "/app/.runtime/tmp", TEMP = "/app/.runtime/tmp", MPLCONFIGDIR = "/app/.runtime/mpl", XDG_CACHE_HOME = "/app/.runtime/xdg" }}
 startup_timeout_sec = 60
-tool_timeout_sec = 180
+tool_timeout_sec = {run_config.CODEX_TOOL_TIMEOUT_SEC}
 '''
     if flavor == 'opencode':
         (run/'client-home'/'.config'/'opencode').mkdir(parents=True, exist_ok=True)
@@ -242,18 +265,30 @@ tool_timeout_sec = 180
                 if time.monotonic()>=deadline: raise TimeoutError('Model gateway readiness timed out')
                 time.sleep(.1)
             with (run/'logs/agent_events.jsonl').open('w') as out, (run/'logs/agent_stderr.log').open('w') as err:
-                if flavor == 'opencode':
-                    result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout, check=False)
-                else:
-                    result = subprocess.run(args, input=prompt, text=True, stdout=out, stderr=err, timeout=timeout, check=False)
-            if result.returncode:
-                raise RuntimeError(f'Coding agent exited with status {result.returncode}; inspect agent logs')
+                stdin = subprocess.DEVNULL if flavor == 'opencode' else subprocess.PIPE
+                agent_proc = subprocess.Popen(args, stdin=stdin, stdout=out, stderr=err)
+                if stdin is subprocess.PIPE:
+                    agent_proc.stdin.write(prompt.encode()); agent_proc.stdin.close()
+                budget_start = time.monotonic()
+                credited_wait = 0.0
+                while agent_proc.poll() is None:
+                    time.sleep(run_config.BUDGET_POLL_SECONDS)
+                    if ignore_response_delay:
+                        sample = _credited_wait_seconds(run)
+                        if sample is not None:
+                            credited_wait = sample
+                    if time.monotonic()-budget_start-credited_wait > timeout:
+                        agent_proc.kill(); agent_proc.wait()
+                        raise subprocess.TimeoutExpired(args, timeout)
+            if agent_proc.returncode:
+                raise RuntimeError(f'Coding agent exited with status {agent_proc.returncode}; inspect agent logs')
             state = json.loads((run/'model_gateway/agent/status.json').read_text())
             if not state['requests'] or not state['returned_model_ids']:
                 raise RuntimeError('No completed model response was recorded; agent run is not valid')
-            scored = _context['evaluate'](ws, run/'evaluation') if _context else evaluate(root, ws/'submission', run/'evaluation', timeout=300)
+            scored = _context['evaluate'](ws, run/'evaluation') if _context else evaluate(root, ws/'submission', run/'evaluation', timeout=run_config.SCORE_TIMEOUT)
             report = {'status':'completed','task_id':meta['task_id'], 'smoke_mode':smoke, 'starter_training':starter,
                 'score':scored,'agent_elapsed_seconds':time.monotonic()-started,
+                'excluded_response_wait_seconds':round(credited_wait,1) if ignore_response_delay else 0.0,
                 'returned_models_and_usage':'model_gateway/agent/status.json'}
             write_json(run/'RUN.json',report)
             return report
