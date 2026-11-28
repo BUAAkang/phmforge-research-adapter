@@ -160,6 +160,51 @@ def gateway(run):
                                    effective_max_output_tokens=payload['max_output_tokens'],
                                    removed_tool_catalog_entries=removed_tools,
                                    started_utc=datetime.now(timezone.utc).isoformat())
+                    # This thread blocks on the provider, so it cannot notice
+                    # that the client gave up (native CLIs time out at 300-600 s
+                    # while provider stalls reach ~950 s). An abandoned request
+                    # kept its concurrency slot and its excluded wait until the
+                    # provider answered; two of them exhausted max_inflight and
+                    # the client's own retry drew a fatal 409. A watcher reads
+                    # the accepted socket for EOF and releases the slot at once.
+                    released, finished = threading.Event(), threading.Event()
+                    def release_slot():
+                        with completed:
+                            if released.is_set(): return
+                            gone = time.monotonic()-started
+                            if started in state['pending_wait_starts']:
+                                # No first byte yet: book the wait the client did
+                                # sit out, then stop crediting the abandoned one.
+                                state['pending_wait_starts'].remove(started)
+                                state['response_wait_seconds']+=gone
+                            state['inflight_count']-=1
+                            state['reserved_output_tokens']-=payload['max_output_tokens']
+                            state['inflight']=bool(state['inflight_count'])
+                            released.set()   # from here on the handler's finally must not decrement again
+                            try: save(folder/'status.json',state)
+                            finally: completed.notify_all()
+                        # Audit marker only: its failure must not undo the release.
+                        try: save(folder/f'{serial:03d}_abandoned.json',
+                                  dict(sequence=serial,client_gone_after_seconds=gone,
+                                       slot_released=True,utc=datetime.now(timezone.utc).isoformat()))
+                        except OSError: pass
+                    def watch_client():
+                        # MSG_PEEK only: a pipelined request stays for the handler.
+                        while not finished.wait(0.5):
+                            try:
+                                ready,_,_=select.select([self.connection],[],[],0)
+                                if not ready: continue
+                                data=self.connection.recv(1,socket.MSG_PEEK)
+                            except BlockingIOError:
+                                continue
+                            except (OSError,ValueError):
+                                data=b''
+                            if not data:
+                                receipt['client_disconnected']=True
+                                release_slot()
+                                return
+                    watcher=threading.Thread(target=watch_client,daemon=True)
+                    watcher.start()
                     request = urllib.request.Request(upstream,data=safe,method='POST',headers={
                         'Authorization':'Bearer '+key,'Content-Type':'application/json',
                         'Accept':'text/event-stream' if payload.get('stream') else 'application/json'})
@@ -244,7 +289,21 @@ def gateway(run):
                         if not headers_started:
                             try: self.reject(502,'Model provider request failed; see private transport receipt')
                             except (BrokenPipeError,ConnectionResetError): pass
+                        elif not receipt.get('client_disconnected'):
+                            # Headers are out, so the HTTP status can no longer
+                            # carry the failure. End the stream with the
+                            # protocol's own error frame rather than cutting it
+                            # mid-event, which clients report as malformed JSON
+                            # and some treat as fatal. The leading blank line
+                            # dispatches any complete frame not stamped yet.
+                            frame=b'\nevent: error\ndata: '+json.dumps({'type':'error','error':{
+                                'type':'server_error','code':'server_error',
+                                'message':'Model provider stream interrupted; see private transport receipt'}}).encode()+b'\n\n'
+                            try: self.wfile.write(frame); self.wfile.flush()
+                            except (BrokenPipeError,ConnectionResetError): receipt['client_disconnected']=True
                     finally:
+                        finished.set()
+                        watcher.join(2)
                         receipt['elapsed_seconds']=time.monotonic()-started
                         with lock:
                             if started in state['pending_wait_starts']:
@@ -256,10 +315,11 @@ def gateway(run):
                             save(folder/'status.json',state)
                         save(folder/f'{serial:03d}_receipt.json',receipt)
                         with completed:
-                            state['inflight_count'] -= 1
-                            state['reserved_output_tokens'] -= payload['max_output_tokens']
-                            state['inflight']=bool(state['inflight_count'])
-                            save(folder/'status.json',state)
+                            if not released.is_set():
+                                state['inflight_count'] -= 1
+                                state['reserved_output_tokens'] -= payload['max_output_tokens']
+                                state['inflight']=bool(state['inflight_count'])
+                                save(folder/'status.json',state)
                             completed.notify_all()
                     self.close_connection=True
             return Handler
