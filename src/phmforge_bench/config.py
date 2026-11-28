@@ -26,7 +26,8 @@ MAX_REQUESTS = 240              # request count cap (was 120 this round, 40/80 i
 MAX_INPUT_TOKENS = 24000000     # cumulative input-token admission wall (was 8M; ldm/codex hit it at 78 turns.
                                 # 99% of codex cumulative input is cache-hit history resend, so this caps turns,
                                 # not information: unique content was only ~81K tokens. 24M ≈ 3x turn headroom.)
-MAX_OUTPUT_TOKENS = 131072      # cumulative output-token wall (was 65536; killed fd002/codex)
+MAX_OUTPUT_TOKENS = 262144      # cumulative output-token wall (was 65536 -> 131072; mfpt/codex-02 burned the
+                                # full 131072 at 82 requests under reasoning_effort=max and died mid-turn)
 MAX_OUTPUT_PER_REQUEST = 16384  # per-request output clamp (was 8192; truncated ldm-02)
 
 # --- transport timeouts that can sever a live session ---
@@ -54,6 +55,17 @@ CODEX_TOOL_TIMEOUT_SEC = 600
 # retry policy. A blip must no longer be fatal.
 CODEX_REQUEST_MAX_RETRIES = 3
 CODEX_STREAM_MAX_RETRIES = 3
+
+
+# Gateway concurrency admission (2026-11-24 round 4): opencode fires auxiliary
+# requests (title generation, summarization) alongside the main conversation
+# request. With max_inflight=1 the second request queued 10 s, then drew a
+# 409 that opencode treated as fatal (despite isRetryable=true) -- this killed
+# mendeley/oc and femto/oc. Admit one auxiliary request in parallel and let
+# genuine bursts queue longer instead of being rejected.
+MAX_INFLIGHT = 2
+CONCURRENT_QUEUE_SECONDS = 30
+
 
 # Cold-scoring timeout for the agent's frozen submission, seconds. This is
 # the last step after a successful session; it must not be the thing that

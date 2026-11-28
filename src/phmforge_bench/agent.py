@@ -133,6 +133,8 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=run_config.TI
         'base_url':base_url.rstrip('/'), 'max_requests':max_requests, 'max_input_tokens':max_input_tokens,
         'max_output_tokens':max_output_tokens, 'max_output_per_request':max_output_per_request,
         'upstream_read_timeout':run_config.GATEWAY_UPSTREAM_TIMEOUT,
+        'max_inflight':run_config.MAX_INFLIGHT,
+        'concurrent_queue_seconds':run_config.CONCURRENT_QUEUE_SECONDS,
         'model':'deepseek-flash', 'credential_source':'outer environment, never agent namespace',
         'input_budget_limit':'stop admitting new requests after completed usage crosses threshold'})
     tools = Path(__file__).resolve().parents[1]
