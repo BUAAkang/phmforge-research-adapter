@@ -69,14 +69,21 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=run_config.TI
     bwrap = shutil.which('bwrap')
     if not bwrap:
         raise FileNotFoundError('bubblewrap is required for isolated agent execution')
-    version = subprocess.run([str(cli), '--version'], capture_output=True, text=True, timeout=15, check=True).stdout.strip()
+    probe = subprocess.run([str(cli), '--version'], capture_output=True, text=True, timeout=15, check=True)
+    # pi prints its version on stderr; the native CLIs print on stdout.
+    version = probe.stdout.strip() or probe.stderr.strip()
+    cli_root = cli.resolve().parent
     if version.startswith('codex-cli '):
         flavor = 'codex'
+    elif (cli_root/'node_modules'/'@mariozechner'/'pi-coding-agent').is_dir():
+        flavor, version = 'pi', 'pi '+version
+    elif (cli_root/'node_modules'/'@deepseek-ai'/'dsh').is_dir():
+        flavor, version = 'dsh', 'dsh '+version
     elif re.fullmatch(r'\d+(\.\d+){2}([-.+][0-9A-Za-z.-]+)?', version):
         flavor = 'opencode'
         version = 'opencode '+version
     else:
-        raise ValueError('Expected a native Codex CLI or opencode executable')
+        raise ValueError('Expected a native Codex CLI, opencode, pi, or dsh executable')
     run.mkdir(parents=True)
     ws = run/'workspace'
     socket_path = run/'model.sock'
@@ -186,7 +193,62 @@ env = {{ PYTHONPATH = {json.dumps(py_path)}, PYTHONDONTWRITEBYTECODE = "1", OMP_
 startup_timeout_sec = 60
 tool_timeout_sec = {run_config.CODEX_TOOL_TIMEOUT_SEC}
 '''
-    if flavor == 'opencode':
+    if flavor == 'pi':
+        (run/'client-home'/'.pi'/'agent').mkdir(parents=True, exist_ok=True)
+        pi_models = {'providers':{'relay':{
+            'baseUrl':'http://127.0.0.1:47777/v1', 'api':'openai-responses', 'apiKey':'task-scoped-relay',
+            'models':[{'id':'deepseek-flash', 'name':'DeepSeek Flash (task-scoped relay)',
+                       'contextWindow':1048576, 'maxTokens':max_output_per_request}]}}}
+        (run/'client-home'/'.pi'/'agent'/'models.json').write_text(
+            json.dumps(pi_models, ensure_ascii=False, indent=2)+'\n')
+        (run/'client-home'/'.pi'/'agent'/'settings.json').write_text(
+            json.dumps({'enableInstallTelemetry':False}, indent=2)+'\n')
+    elif flavor == 'dsh':
+        profile = run/'client-home'/'.dsh'/'profiles'/'headless'
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile/'package.json').write_text(json.dumps({
+            'name':'dsh-profile-headless', 'private':True, 'dependencies':{},
+            'dsh':{'profile':{'bundles':['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless']}}}, indent=2)+'\n')
+        (profile/'pnpm-workspace.yaml').write_text('packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
+        mcp_args = json.dumps(['-B', package_mount+'/verified_benchmark_worker.py', '--family', 'forge',
+                               '--data', '/data', '--output', '/app/artifacts', '--transport', 'mcp'])
+        # Provider route on the task-scoped relay plus the default-model selection;
+        # the PHMForge MCP worker is exposed through the stdio MCP client plugin.
+        (profile/'cordis.patch.yml').write_text(
+            '- id: llm-pi-ai\n'
+            '  config:\n'
+            '    providers:\n'
+            '      relay:\n'
+            f'        apiKeyEnv: {run_config.DSH_RELAY_KEY_ENV}\n'
+            '        api: openai-responses\n'
+            '        baseURL: http://127.0.0.1:47777/v1\n'
+            f'        streamIdleTimeoutMs: {run_config.DSH_STREAM_IDLE_TIMEOUT_MS}\n'
+            '        defaultContextWindow: 1048576\n'
+            f'        defaultMaxTokens: {max_output_per_request}\n'
+            '        models:\n'
+            '          - id: deepseek-flash\n'
+            '            name: DeepSeek Flash (task-scoped relay)\n'
+            '- id: agent-default-model\n'
+            '  config:\n'
+            '    provider: relay\n'
+            '    model: deepseek-flash\n'
+            '- insert:\n'
+            '    - id: phmforge\n'
+            "      name: '@deepseek-ai/dsh-mcp-client'\n"
+            '      config:\n'
+            '        serverName: phmforge\n'
+            '        transport: stdio\n'
+            '        command: '+json.dumps(inner_python)+'\n'
+            '        args: '+mcp_args+'\n'
+            '        env:\n'
+            '          PYTHONPATH: '+json.dumps(py_path)+'\n'
+            '          PYTHONDONTWRITEBYTECODE: "1"\n'
+            '          OMP_NUM_THREADS: "2"\n'
+            '          OPENBLAS_NUM_THREADS: "1"\n'
+            '          TMPDIR: /app/.runtime/tmp\n'
+            '          MPLCONFIGDIR: /app/.runtime/mpl\n'
+            '          XDG_CACHE_HOME: /app/.runtime/xdg\n')
+    elif flavor == 'opencode':
         (run/'client-home'/'.config'/'opencode').mkdir(parents=True, exist_ok=True)
         for sub in ['.local/share', '.local/state', '.cache']:
             (run/'client-home'/sub).mkdir(parents=True, exist_ok=True)
@@ -215,20 +277,32 @@ tool_timeout_sec = {run_config.CODEX_TOOL_TIMEOUT_SEC}
     args = [bwrap, '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net',
             '--die-with-parent', '--new-session', '--clearenv']
     mounted = set()
-    def bind(path):
+    def bind(path, target=None):
         path = Path(os.path.abspath(path)); resolved = path.resolve()
+        target = str(target) if target is not None else str(path)
         if str(path) in mounted:
             return
         if resolved == Path('/') or root.is_relative_to(resolved) or resolved.is_relative_to(root):
             raise ValueError('Runtime bind would expose the evaluation data root')
-        args.extend(['--ro-bind',str(path),str(path)])
+        args.extend(['--ro-bind',str(path),target])
         mounted.add(str(path))
     for path in [Path(p) for p in ['/usr','/bin','/sbin','/lib','/lib64','/etc'] if Path(p).exists()]: bind(path)
     if not _context:
         for path in [Path(sys.prefix),Path(sys.base_prefix),*extra]: bind(path)
     cli_target = '/opt/opencode' if flavor == 'opencode' else '/opt/codex'
-    args += ['--dir','/opt', '--dir','/home'] + ([] if flavor == 'opencode' else ['--dir','/home/agent'])
-    args += ['--ro-bind',str(cli),cli_target, '--ro-bind',str(tools),package_mount,
+    args += ['--dir','/opt', '--dir','/home'] + ([] if flavor in ('opencode','pi','dsh') else ['--dir','/home/agent'])
+    if flavor in ('pi','dsh'):
+        marker = re.search(r'#\s*PHM node runtime:\s*(\S+)', cli.read_text())
+        if not marker:
+            raise ValueError(f'{flavor} wrapper must declare its node runtime in a "# PHM node runtime:" comment')
+        node_dist = Path(marker.group(1))
+        if not (node_dist/'bin'/'node').is_file():
+            raise FileNotFoundError(f'Node runtime for {flavor} not found at {node_dist}')
+        bind(node_dist, '/opt/node24')
+        bind(cli_root, '/opt/agent-cli')
+    else:
+        args += ['--ro-bind',str(cli),cli_target]
+    args += ['--ro-bind',str(tools),package_mount,
         '--ro-bind',str(socket_path),'/model_gateway.sock',
         '--bind',str(ws),'/app']
     if _context:
@@ -237,20 +311,34 @@ tool_timeout_sec = {run_config.CODEX_TOOL_TIMEOUT_SEC}
     else:
         args += ['--ro-bind',str(ws/'data'),'/app/data', '--ro-bind',str(ws/'data'),'/data']
     args += ['--bind',str(run/'client-home'),
-        '/home/agent' if flavor == 'opencode' else '/home/agent/.codex',
+        '/home/agent/.codex' if flavor == 'codex' else '/home/agent',
         '--proc','/proc', '--dev','/dev', '--chdir','/app', '--remount-ro','/']
     env = {'HOME':'/home/agent', 'PATH':str(Path(inner_python).parent)+':/usr/bin:/bin', 'PYTHONPATH':py_path,
         'PYTHONDONTWRITEBYTECODE':'1', 'TMPDIR':'/app/.runtime/tmp', 'TMP':'/app/.runtime/tmp',
         'TEMP':'/app/.runtime/tmp', 'MPLCONFIGDIR':'/app/.runtime/mpl', 'XDG_CACHE_HOME':'/app/.runtime/xdg',
         'OMP_NUM_THREADS':'2', 'OPENBLAS_NUM_THREADS':'1', 'MKL_NUM_THREADS':'2'}
-    if flavor == 'opencode':
+    if flavor in ('opencode','pi'):
         env.update({'XDG_CONFIG_HOME':'/home/agent/.config', 'XDG_DATA_HOME':'/home/agent/.local/share',
                     'XDG_CACHE_HOME':'/home/agent/.cache', 'XDG_STATE_HOME':'/home/agent/.local/state'})
+    if flavor == 'pi':
+        env.update({'PI_OFFLINE':'1', 'PI_SKIP_VERSION_CHECK':'1', 'PI_TELEMETRY':'0'})
+    if flavor == 'dsh':
+        env.update({'DSH_HOME':'/home/agent/.dsh', run_config.DSH_RELAY_KEY_ENV:'task-scoped-relay',
+                    'DSH_TELEMETRY_DISABLED':'1'})
     for k,v in env.items(): args += ['--setenv',k,v]
-    agent_command = (['/opt/opencode','run','--auto','--pure','--format','json',
-                      '-m','relay/deepseek-flash', prompt] if flavor == 'opencode' else
-                     ['/opt/codex','exec','--disable','apps','--ephemeral','--skip-git-repo-check','--json',
-                      '-m','deepseek-flash','-C','/app','-o','/app/last_message.txt','-'])
+    # dsh: the agent already runs inside the bwrap confinement, so its own bash
+    # sandbox is redundant -- and unavailable: workspace-write needs bwrap or
+    # Landlock in a nested user namespace, finds neither, and refuses 90% of
+    # shell calls. danger-full-access is the preset bundling no nested sandbox
+    # with approval never; the outer namespace remains the only confinement.
+    agent_command = (['/opt/agent-cli/run','--profile','headless','--permission-mode','danger-full-access',
+                      '--approval-policy','never','--json','-'] if flavor == 'dsh' else
+                     ['/opt/agent-cli/run','-p','--mode','json','--provider','relay',
+                      '--model','relay/deepseek-flash', prompt] if flavor == 'pi' else
+                     (['/opt/opencode','run','--auto','--pure','--format','json',
+                       '-m','relay/deepseek-flash', prompt] if flavor == 'opencode' else
+                      ['/opt/codex','exec','--disable','apps','--ephemeral','--skip-git-repo-check','--json',
+                       '-m','deepseek-flash','-C','/app','-o','/app/last_message.txt','-']))
     args += [inner_python,'-B',package_mount+'/phmforge_bench/gateway.py','relay','--socket','/model_gateway.sock','--port','47777','--',
              *agent_command]
     write_json(run/'ISOLATION.json', {'arguments':args, 'agent_environment':env, 'credential_in_agent':False})
@@ -267,7 +355,7 @@ tool_timeout_sec = {run_config.CODEX_TOOL_TIMEOUT_SEC}
                 if time.monotonic()>=deadline: raise TimeoutError('Model gateway readiness timed out')
                 time.sleep(.1)
             with (run/'logs/agent_events.jsonl').open('w') as out, (run/'logs/agent_stderr.log').open('w') as err:
-                stdin = subprocess.DEVNULL if flavor == 'opencode' else subprocess.PIPE
+                stdin = subprocess.DEVNULL if flavor in ('opencode','pi') else subprocess.PIPE
                 agent_proc = subprocess.Popen(args, stdin=stdin, stdout=out, stderr=err)
                 if stdin is subprocess.PIPE:
                     agent_proc.stdin.write(prompt.encode()); agent_proc.stdin.close()

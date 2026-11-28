@@ -56,6 +56,17 @@ CODEX_TOOL_TIMEOUT_SEC = 600
 CODEX_REQUEST_MAX_RETRIES = 3
 CODEX_STREAM_MAX_RETRIES = 3
 
+# dsh client stream idle timeout, milliseconds (route-level streamIdleTimeoutMs;
+# dsh default 300,000). Covers only the body-streaming phase, after the
+# response headers arrived. The wait for the headers itself is bounded by
+# undici's headersTimeout (300 s runtime default), which no dsh setting
+# reaches: that one is disabled by the wrapper's preload.mjs, the same
+# call pi's cli.js makes at startup. Provider stalls reach ~950 s, and a
+# client that gives up early leaves the abandoned gateway handler holding
+# its concurrency slot until the upstream first byte; two stalls in one
+# session exhausted max_inflight=2 and the next sequential request drew a
+# fatal 409 (v05pair-dsh-fd004, v05r2-dsh-mfpt: 2026-11-27/28).
+DSH_STREAM_IDLE_TIMEOUT_MS = 1250000
 
 # Gateway concurrency admission (2026-11-24 round 4): opencode fires auxiliary
 # requests (title generation, summarization) alongside the main conversation
@@ -66,6 +77,10 @@ CODEX_STREAM_MAX_RETRIES = 3
 MAX_INFLIGHT = 2
 CONCURRENT_QUEUE_SECONDS = 30
 
+# Environment variable name through which the dsh profile's llm-pi-ai route
+# reads its credential. The relay ignores the value; the matching dummy value
+# is set in the sandbox environment by agent.py.
+DSH_RELAY_KEY_ENV = 'PHM_RELAY_KEY'
 
 # Cold-scoring timeout for the agent's frozen submission, seconds. This is
 # the last step after a successful session; it must not be the thing that
