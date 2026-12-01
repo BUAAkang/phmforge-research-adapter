@@ -1,0 +1,2 @@
+# These objects are verified by their exact byte digests, including original CSV line endings.
+src/phmforge_bench/ibm_runtime/demo/* binary

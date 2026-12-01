@@ -29,3 +29,8 @@ environment_store
 environment_cache/
 LOCAL_ENVIRONMENT.json
 *.partial
+
+# Inference credentials and private grader/input deliveries
+*.key
+*.pem
+*.sha256.secret

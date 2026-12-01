@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phmforge-research-adapter"
-version = "0.8.0"
+version = "0.9.0"
 description = "Source-bound research adaptations of PHMForge tasks"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -22,6 +22,12 @@ dependencies = [
 
 [project.scripts]
 phmforge-bench = "phmforge_bench.__main__:main"
+phmforge99 = "phmforge_bench.ibm99:main"
+phmforge-model = "phmforge_bench.model_api:main"
+
+[project.optional-dependencies]
+gateway = ["httpx==0.28.1", "starlette==1.9.0", "uvicorn==0.54.0"]
+ibm99 = ["pyarrow==21.0.0", "granite-tsfm==0.3.10", "transformers==4.57.6", "chronos-forecasting==2.3.2"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -32,3 +38,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "phmforge_bench.resources" = ["*.json"]
+"phmforge_bench.ibm_runtime" = ["demo/*", "native/*.json"]
