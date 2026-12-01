@@ -9,7 +9,7 @@
 ```bash
 git clone https://github.com/zyqzyq007/phmforge-research-adapter.git
 cd phmforge-research-adapter
-git checkout v0.9.0
+git checkout v0.9.1
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu '.[ibm99]'
@@ -59,13 +59,23 @@ phmforge99 serve --episode /absolute/path/to/runs/bearing --tools three
 
 `--tools original` 提供本项目的基础研究 MCP。`two` 在适用题增加工况寿命预测器和轴承包络谱分类器。`three` 进一步在趋势题增加跨传感器分类器。新增工具分别适用 6、2、10 题。每次启动时，现场注册的名称、说明、参数和顺序都会与对应实验的冻结目录核对。
 
-仓库自带一个简洁的模型工具循环以便联调。历史论文比较使用各自的 harness；这里的 `run` 用于新运行。托管模型只接收题面、对话与工具回执。以下示例使用已配置的本地 SSH 转发或 HTTPS 地址。
+11 月 30 日共享工具实验的 ReAct 使用 `phmforge99 react`。每题新建一个 episode，选择当时的工具组。以下命令复用该实验的系统提示、每轮种子、工具回执格式、错误后的续答、空历史和 8,192 token 单轮上限。模型服务需要配置对应权重和每个并发槽 32,768 token 的上下文。24 题共享 1,800 秒，75 题共享 3,600 秒，模型与工具共同用时。
 
 ```bash
-phmforge99 run --episode runs/battery --tools three \
+phmforge99 prepare bess_fault_005 --episode runs/study-fault --inputs /private/phmforge99-inputs-v0.9.0.zip
+phmforge99 react --episode runs/study-fault --tools three \
   --base-url "$PHMFORGE_BASE_URL" --model "$PHMFORGE_MODEL" \
   --key-file /private/inference.key --ca /private/ca.pem
-phmforge99 score --episode runs/battery --answer runs/battery/answer.json \
+```
+
+`--tools two` 和 `--tools three` 分别对应共享工具实验的 ReAct 两工具组和三工具组，`original` 对应基础工具组。`react_trace` 保存本次请求、回执和用量，可逐轮核对。端点使用实验登记的精确 4B 或 9B 模型 ID。各工作站的绝对路径、并发、模型服务版本和 CPU 性能可能改变模型轨迹或墙钟内可完成的步骤。
+
+`phmforge99 run` 提供通用接入，默认 32 步、每次 2,048 token。Codex、Reflection 和论文中的自研复核需要各自的控制器。只替换端点或工具组无法复现这些方法。
+
+独立评分时，将 episode 交给评测人，并保留提交文件、根目录的 `mcp_calls.jsonl` 和完整的 `backend_artifacts/` 子目录树。部分组合任务在 `backend_artifacts/fault_classifier/` 注册预测，单独复制 `answer.json` 会丢失制品依据。评测人在自己的环境运行下列命令。
+
+```bash
+phmforge99 score --episode runs/study-fault --answer runs/study-fault/answer.json \
   --evaluator /private/phmforge99-evaluator-v0.9.0.zip
 ```
 

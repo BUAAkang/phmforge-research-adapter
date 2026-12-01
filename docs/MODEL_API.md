@@ -16,7 +16,7 @@
 ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:48544:127.0.0.1:48443 your-login@your-server
 ```
 
-在另一终端调用。以下 Python 客户端仅依赖标准库。
+SSH 使用每位同学自己的登录账号，推理接口使用维护者单独签发的 key。保持转发窗口开启后，在另一终端调用。以下 Python 客户端仅依赖标准库。
 
 ```bash
 export PHMFORGE_BASE_URL=https://127.0.0.1:48544/v1
@@ -31,11 +31,10 @@ python3 src/phmforge_bench/model_api.py infer \
 ```python
 import os, ssl
 from pathlib import Path
-import httpx
-from openai import OpenAI
+from openai import OpenAI, DefaultHttpxClient
 
 tls = ssl.create_default_context(cafile="/private/ca.pem")
-with httpx.Client(verify=tls, trust_env=False, timeout=600) as transport:
+with DefaultHttpxClient(verify=tls, trust_env=False, timeout=600) as transport:
     client = OpenAI(base_url=os.environ["PHMFORGE_BASE_URL"],
                     api_key=Path("/private/inference.key").read_text().strip(),
                     http_client=transport)
@@ -72,4 +71,4 @@ python3 src/phmforge_bench/model_api.py revoke \
   --keys-dir "$HOME/.config/phmforge-model/clients" --client colleague01
 ```
 
-撤销对后续请求立即生效。默认最多 4 个同时生成的请求、每请求最多 8192 个输出 token、请求正文上限 2 MiB。可在服务启动时设置 `--max-active` 和 `--max-output`。客户端提交的凭证只用于网关校验，后端收到固定的聊天请求。
+撤销对网关的后续请求立即生效。多用户服务器上，现有原始模型端口有独立的访问策略。仅绑定回环地址仍允许有本机访问权限的进程连接，网关签发的 key 只控制网关。默认最多 4 个同时生成的请求、每请求最多 8192 个输出 token、请求正文上限 2 MiB。可在服务启动时设置 `--max-active` 和 `--max-output`。客户端提交的凭证只用于网关校验，后端收到固定的聊天请求。

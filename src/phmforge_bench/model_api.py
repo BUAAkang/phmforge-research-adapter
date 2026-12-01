@@ -114,7 +114,7 @@ def build_app(args):
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(base_url=args.upstream.rstrip("/"), trust_env=False,
-                                     follow_redirects=False, timeout=httpx.Timeout(600, connect=5)) as client:
+                                     follow_redirects=False, timeout=httpx.Timeout(3600, connect=5)) as client:
             app.state.client = client
             app.state.slots = asyncio.Semaphore(args.max_active)
             yield
@@ -203,7 +203,7 @@ def build_app(args):
                      lifespan=lifespan)
 
 
-def complete(base_url, key, payload, ca=None):
+def complete(base_url, key, payload, ca=None, timeout=600):
     endpoint = urlsplit(base_url)
     local = endpoint.hostname in ("localhost", "127.0.0.1", "::1")
     if (not endpoint.hostname or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment
@@ -212,11 +212,14 @@ def complete(base_url, key, payload, ca=None):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
-    opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(
-        context=ssl.create_default_context(cafile=str(ca) if ca else None)))
+    handlers = [NoRedirect(), urllib.request.HTTPSHandler(
+        context=ssl.create_default_context(cafile=str(ca) if ca else None))]
+    if local:
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(base_url.rstrip("/")+"/chat/completions", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer "+key})
-    with opener.open(req, timeout=600) as response:
+    with opener.open(req, timeout=timeout) as response:
         return json.load(response)
 
 

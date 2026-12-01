@@ -131,10 +131,10 @@ def main(argv=None):
     prep.add_argument("--episode", type=Path, required=True)
     prep.add_argument("--inputs", type=Path)
     prep.add_argument("--download", action="store_true", help="Allow pinned publisher files from Hugging Face")
-    for name in ("check", "serve", "call", "run", "score"):
+    for name in ("check", "serve", "call", "run", "react", "score"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--episode", required=True, type=Path)
-        if name in ("check", "serve", "call", "run"):
+        if name in ("check", "serve", "call", "run", "react"):
             cmd.add_argument("--tools", choices=("original", "two", "three"), default="three",
                              help="Base research MCP / add RUL and bearing / also add trend")
         if name == "call":
@@ -143,11 +143,12 @@ def main(argv=None):
         if name == "score":
             cmd.add_argument("--evaluator", type=Path, required=True)
             cmd.add_argument("--answer", type=Path, required=True)
-        if name == "run":
+        if name in ("run", "react"):
             cmd.add_argument("--base-url", required=True)
             cmd.add_argument("--model", required=True)
             cmd.add_argument("--key-file", type=Path)
             cmd.add_argument("--ca", type=Path)
+        if name == "run":
             cmd.add_argument("--steps", type=int, default=32)
             cmd.add_argument("--max-tokens", type=int, default=2048)
     args = parser.parse_args(argv)

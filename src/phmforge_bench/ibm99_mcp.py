@@ -44,11 +44,13 @@ def environment(episode):
     return {"PATH": os.defpath, "PYTHONPATH": os.pathsep.join(map(str, paths)), "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONNOUSERSITE": "1", "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp, "HF_HOME": tmp,
             "HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "", "OPENBLAS_NUM_THREADS": "1",
-            "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "PHMFORGE_EPISODE_ASSETS": str(episode / "inputs")}
+            "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "HOME": tmp,
+            "TORCHINDUCTOR_CACHE_DIR": str(episode / "scratch/torchinductor"),
+            "PHMFORGE_EPISODE_ASSETS": str(episode / "inputs")}
 
 
 @asynccontextmanager
-async def open_tools(index, tid, episode, mode):
+async def open_tools(index, tid, episode, mode, read_timeout=1200):
     task = index["tasks"][tid]
     family = task["family"]
     extensions = mode == "three" or (mode == "two" and family in ("rul", "bearing"))
@@ -63,7 +65,7 @@ async def open_tools(index, tid, episode, mode):
             params = StdioServerParameters(command=sys.executable, args=["-B", *argv], env=environment(episode), cwd=episode)
             log = stack.enter_context((episode / f"mcp-{number}.log").open("a"))
             rd, wr = await stack.enter_async_context(stdio_client(params, errlog=log))
-            session = await stack.enter_async_context(ClientSession(rd, wr, read_timeout_seconds=timedelta(minutes=20)))
+            session = await stack.enter_async_context(ClientSession(rd, wr, read_timeout_seconds=timedelta(seconds=read_timeout)))
             await session.initialize()
             for tool in (await session.list_tools()).tools:
                 if tool.name in routes:
@@ -145,6 +147,10 @@ async def run_agent(episode, args, tools, call):
 
 
 async def dispatch(index, tid, episode, args):
+    if args.command == "react":
+        from .ibm99_react import run_study
+        await run_study(index, tid, episode, args)
+        return
     async with open_tools(index, tid, episode, args.tools) as (tools, call):
         if args.command == "check":
             print(json.dumps({"task":tid,"matching_experimental_schema":True,"tools":[t.name for t in tools]}))
