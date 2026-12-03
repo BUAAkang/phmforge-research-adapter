@@ -31,7 +31,7 @@ ibm99 = ["pyarrow==21.0.0", "granite-tsfm==0.3.10", "transformers==4.57.6", "chr
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["verified_phmforge", "verified_benchmark_worker", "verified_benchmark_scoring", "real_fault_model", "real_engine_health_model", "real_rul_model", "real_bearing_rul_model", "real_xjtu_rul_model", "real_gap_rul_model"]
+py-modules = ["verified_phmforge", "verified_benchmark_worker", "verified_benchmark_scoring", "planexec_worker", "real_fault_model", "real_engine_health_model", "real_rul_model", "real_bearing_rul_model", "real_xjtu_rul_model", "real_gap_rul_model"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

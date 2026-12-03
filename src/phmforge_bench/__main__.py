@@ -54,6 +54,23 @@ def main():
     agent.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
     agent.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
     agent.add_argument("--smoke", action="store_true", help="Check plumbing with the fitted starter; not a scientific Agent comparison")
+    from .planexec import DEFAULT_MAX_STEPS
+    pe = sub.add_parser("planexec", help="Run the hand-written plan-and-execute agent in the isolated training workspace and score its submission")
+    pe.add_argument("--data-root", type=Path, required=True)
+    pe.add_argument("--run-dir", type=Path, required=True)
+    pe.add_argument("--model-base-url", default="https://api.deepseek.com/", help="HTTPS chat-completions-compatible provider endpoint")
+    pe.add_argument("--epochs", type=int, default=1, help="Epochs for the initial reference submission")
+    pe.add_argument("--timeout", type=int, default=config.TIMEOUT,
+                    help="Session budget in seconds (model first-byte waits excluded per config)")
+    pe.add_argument("--max-requests", type=int, default=config.MAX_REQUESTS)
+    pe.add_argument("--max-input-tokens", type=int, default=config.MAX_INPUT_TOKENS)
+    pe.add_argument("--max-output-tokens", type=int, default=config.MAX_OUTPUT_TOKENS)
+    pe.add_argument("--max-output-per-request", type=int, default=config.MAX_OUTPUT_PER_REQUEST)
+    pe.add_argument("--smoke", action="store_true", help="Check plumbing with the fitted starter; not a scientific Agent comparison")
+    pe.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help="Plan steps to execute at most (each costs up to two model requests)")
+    pe.add_argument("--no-replan", action="store_true", help="Plan once and execute every step without replanning")
+    pe.add_argument("--reasoning-effort", choices=["low", "high", "max"],
+                    help="Send an explicit reasoning effort (default: the model's own default)")
     serve = sub.add_parser("serve", help="Run the PHMForge-compatible MCP/JSONL server")
     serve.add_argument("--data-root", type=Path, required=True)
     serve.add_argument("--out", type=Path, required=True)
@@ -246,6 +263,12 @@ def main():
         result = run_agent(args.data_root, args.run_dir, args.cli, args.model_base_url,
             args.epochs, args.timeout, args.max_requests, args.max_input_tokens,
             args.max_output_tokens, args.max_output_per_request, args.smoke)
+    elif args.command == "planexec":
+        from .planexec import run_planexec
+        result = run_planexec(args.data_root, args.run_dir, args.model_base_url, args.epochs, args.timeout,
+                              args.max_requests, args.max_input_tokens, args.max_output_tokens,
+                              args.max_output_per_request, args.smoke, max_steps=args.max_steps,
+                              replan=not args.no_replan, reasoning_effort=args.reasoning_effort)
     elif args.command == "run-reference":
         run = args.run_dir.resolve()
         if run.exists():
@@ -265,7 +288,8 @@ def main():
                    "--output", str(args.out.resolve()), "--transport", args.transport]
         return subprocess.call(command)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
-    return 1 if args.command == 'scenario' and args.scenario_command == 'run-all' and result['status'] == 'completed_with_failures' else 0
+    failed = args.command == 'scenario' and args.scenario_command == 'run-all' and result['status'] == 'completed_with_failures'
+    return 1 if failed or (args.command == 'planexec' and result['status'] != 'completed') else 0
 
 
 if __name__ == "__main__":
