@@ -32,6 +32,26 @@ def _credited_wait_seconds(run):
     return float(state.get('response_wait_seconds', 0.0)) + pending
 
 
+def session_prompt(timeout, smoke, prefix=None):
+    """The goal text given to every agent flavor (coding CLIs and planexec alike)."""
+    if prefix:
+        prompt = prefix + f' Your total session budget is {timeout} seconds. '
+    else:
+        prompt = ('Read /app/TASK.md. A genuinely trained initial solution is in /app/submission. '
+                  'Inspect the task, training and development data, and use the PHMForge MCP tools or local code as appropriate. '
+                  'You may retain, modify or replace the initial submission. Save a complete executable submission in '
+                  '/app/submission/solution.py and any required model files in that directory. '
+                  f'The whole session is limited to {timeout} seconds, including preparation and submission; '
+                  'choose bounded analyses and leave enough time to submit. '
+                  'Do not use final data or infer physical safety claims. Report what you did and its limitations.')
+    if smoke:
+        prompt += (' This is only an engineering smoke test, not a scientific comparison. '
+                   'Inspect the task and the initial submission, call an MCP read tool, and then retain '
+                   'the existing executable submission. Do not run broad model searches or long training jobs. '
+                   'Finish promptly and report that this was an infrastructure check.')
+    return prompt
+
+
 def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=run_config.TIMEOUT,
               max_requests=run_config.MAX_REQUESTS, max_input_tokens=run_config.MAX_INPUT_TOKENS,
               max_output_tokens=run_config.MAX_OUTPUT_TOKENS,
@@ -121,20 +141,7 @@ def run_agent(data_root, run_dir, cli, base_url, epochs=1, timeout=run_config.TI
         (ws/'.runtime'/name).mkdir(parents=True)
     submission_path = '/app' if _context else '/app/submission'
     (ws/'AGENTS.md').write_text('Use only the provided training and development files. Keep all temporary files in /app/.runtime. Final inputs, labels and scores are unavailable. Submit executable code and any model files under '+submission_path+'.\n')
-    prompt = ('Read /app/TASK.md. A genuinely trained initial solution is in /app/submission. '
-              'Inspect the task, training and development data, and use the PHMForge MCP tools or local code as appropriate. '
-              'You may retain, modify or replace the initial submission. Save a complete executable submission in '
-              '/app/submission/solution.py and any required model files in that directory. '
-              f'The whole session is limited to {timeout} seconds, including preparation and submission; '
-              'choose bounded analyses and leave enough time to submit. '
-              'Do not use final data or infer physical safety claims. Report what you did and its limitations.')
-    if _context:
-        prompt = _context['prompt'] + f' Your total session budget is {timeout} seconds. '
-    if smoke:
-        prompt += (' This is only an engineering smoke test, not a scientific comparison. '
-                   'Inspect the task and the initial submission, call an MCP read tool, and then retain '
-                   'the existing executable submission. Do not run broad model searches or long training jobs. '
-                   'Finish promptly and report that this was an infrastructure check.')
+    prompt = session_prompt(timeout, smoke, _context['prompt'] if _context else None)
     (run/'PROMPT.txt').write_text(prompt+'\n')
     write_json(run/'MODEL_GATEWAY_CONFIG.json', {'routes':[{'job':'agent','socket':str(socket_path)}],
         'base_url':base_url.rstrip('/'), 'max_requests':max_requests, 'max_input_tokens':max_input_tokens,
