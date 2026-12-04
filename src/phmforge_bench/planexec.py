@@ -12,7 +12,7 @@ from .ibm99_scoring import strict_chat_answer
 
 FLAVOR = 'planexec'
 VERSION = 'planexec 0.1 (hand-written)'
-DEFAULT_MAX_STEPS = 30
+DEFAULT_MAX_STEPS = run_config.MAX_REQUESTS // 2   # so the request budget, not the step cap, ends a long session
 MAX_CALLS_PER_STEP = 4
 MAX_PLAN_STEPS = 12
 
