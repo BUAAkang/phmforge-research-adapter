@@ -122,5 +122,3 @@ def fixture_data(folder):
         'web_search': {'description': 'Search the web.', 'inputSchema': {
             'type': 'object', 'properties': {'query': {'type': 'string'}}, 'required': ['query']}}}))
     return folder
-
-

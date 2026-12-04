@@ -216,5 +216,3 @@ class LoopTests(unittest.TestCase):
             planexec.solve(client, worker, TOOLS, 'GOAL', 5, True, self.trace, self.events, lambda: next(ticks))
         self.assertEqual((len(worker.calls), [call[0] for call in client.calls]),
                          (1, ['planner', 'executor']))   # the budget ran out before the first replanner turn
-
-
